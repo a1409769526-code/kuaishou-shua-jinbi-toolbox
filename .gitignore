@@ -32,3 +32,11 @@ build/
 /_sh*
 /apk-app/u*.xml
 /apk-app/*.png
+# Selected distributables
+!/01-电脑-无线USB一键启动/
+/01-电脑-无线USB一键启动/*
+!/01-电脑-无线USB一键启动/_run.bat
+!/01-电脑-无线USB一键启动/start-*.bat
+!/03-手机APK免电脑/
+/03-手机APK免电脑/*
+!/03-手机APK免电脑/刷金币助手-v11.59.apk
