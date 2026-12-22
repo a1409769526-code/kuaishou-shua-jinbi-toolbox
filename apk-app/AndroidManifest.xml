@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.qlks.helper"
+    android:versionCode="142"
+    android:versionName="11.74">
+
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- USB 授权一次即可自己修无障碍（adb shell pm grant com.qlks.helper android.permission.WRITE_SECURE_SETTINGS） -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- v11.47：做完跳转任务就把落地 App 的后台进程关掉（用户要求别让它们常驻占资源） -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <!-- v11.65：开机把前台服务拉回来，系统才不会把无障碍标成「出现故障」 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <queries>
+        <!-- v11.58：Android 11+ 的包可见性限制。只写死几个包名时，getLaunchIntentForPackage()
+             对任何没列出来的包都返回 null，于是「跳转落地 App」全被当成「没有桌面图标」过滤掉，
+             一个都没记下来——这就是「做完任务第三方 App 还赖在后台」的根因。
+             这里声明「带 LAUNCHER 入口的 App 都可见」，记账/取 App 名/划最近任务才拿得到。 -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <package android:name="com.kuaishou.nebula" />
+        <package android:name="com.ss.android.ugc.aweme.lite" />
+        <package android:name="com.ss.android.ugc.live" />
+        <package android:name="com.sankuai.meituan" />
+        <package android:name="com.dz.hmjc" />
+        <package android:name="com.phoenix.read" />
+        <package android:name="com.kwai.theater" />
+    </queries>
+
+    <application
+        android:label="刷金币助手"
+        android:icon="@drawable/ic_app"
+        android:theme="@style/AppTheme"
+        android:allowBackup="true"
+        android:supportsRtl="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:label="刷金币助手"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".Notifier$StopReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.qlks.helper.STOP_RUN" />
+                <action android:name="com.qlks.helper.START_RUN" />
+            </intent-filter>
+        </receiver>
+
+        <!-- v11.65：进程被杀后，系统闹钟/开机把这条广播送回来，重挂前台服务 + 重登记无障碍 -->
+        <receiver
+            android:name=".HealReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.qlks.helper.HEAL" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".KeepAlive"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keep accessibility service alive while automation runs" />
+        </service>
+
+        <service
+            android:name=".AutoService"
+            android:exported="true"
+            android:label="刷金币助手·自动执行"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/acc_config" />
+        </service>
+    </application>
+</manifest>

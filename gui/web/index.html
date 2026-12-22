@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>刷金币工具箱</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo">刷</div>
+    <div>
+      <h1>刷金币工具箱</h1>
+      <p>电脑控制手机 · 每台手机可以跑不同的 App · v9</p>
+    </div>
+  </div>
+  <div class="hstate" id="hstate">
+    <span class="dot"></span><span id="hstate-t">正在检测设备…</span>
+  </div>
+</header>
+
+<main>
+  <!-- ① 设备 -->
+  <section class="card">
+    <div class="card-h">
+      <span class="num">1</span>
+      <h2>连接的手机</h2>
+      <span class="hint">插 USB，或同一 Wi-Fi 下无线连（每台可以跑不同的 App）</span>
+      <div class="h-btns">
+        <button class="btn" id="btn-scan">重新检测设备</button>
+        <button class="btn" id="btn-fixadb">修复连接（重启 adb）</button>
+      </div>
+    </div>
+    <div id="devices" class="dev-list"></div>
+    <div class="hint" style="margin:2px 0 10px;color:#8b93a1;font-size:12.5px;">
+      提示：同一台手机既插着 USB 又连着无线时会出现两张卡，它们是同一台手机——<b>只挑其中一张运行</b>，两张同时点会让它自己跟自己抢屏幕。
+    </div>
+    <div class="wireless-row">
+      <div class="field">
+        <label>手机 IP</label>
+        <input id="w-ip" placeholder="192.168.1.23">
+      </div>
+      <div class="field">
+        <label>端口</label>
+        <input id="w-port" placeholder="5555">
+      </div>
+      <div class="field">
+        <label>配对码（首次才要）</label>
+        <input id="w-code" placeholder="六位数字，可留空">
+      </div>
+      <button class="btn" id="btn-wifi">用 IP 连无线</button>
+    </div>
+    <p class="tip">
+      无线连不上？看这三条：<b>①</b> 手机 WiFi 必须和电脑在同一个网络（手机读不到 wlan0 地址就是没连 WiFi）；
+      <b>②</b> 这台手机以前必须<b>用 USB 点过一次「一键开无线」</b>（它会给手机打开 5555 端口，重启手机后要重开一次）；
+      <b>③</b> 路由器别开「AP 隔离」，手机别锁屏太久断网。
+    </p>
+  </section>
+
+  <!-- ② 公共参数 -->
+  <section class="card">
+    <div class="card-h">
+      <span class="num">2</span>
+      <h2>参数（所有手机共用）</h2>
+      <span class="hint">想给某台单独调，就在它那张卡里改，那里优先</span>
+    </div>
+    <div class="grid-params">
+      <div class="field"><label>刷几条视频</label><input id="p-swipes" type="number" min="0" value="10"></div>
+      <div class="field"><label>每条停几秒</label><input id="p-watch" type="number" min="3" value="12"></div>
+      <div class="field"><label>看几个广告</label><input id="p-ads" type="number" min="0" value="3"></div>
+      <div class="field"><label>广告看几秒</label><input id="p-adwatch" type="number" min="10" value="45"></div>
+      <div class="field"><label>两轮之间歇几秒</label><input id="p-gap" type="number" min="5" value="30"></div>
+      <div class="field check"><label class="cb"><input id="p-loop" type="checkbox"><span></span>一直循环跑</label></div>
+    </div>
+  </section>
+
+  <!-- ③ 日志 -->
+  <section class="card">
+    <div class="card-h">
+      <span class="num">3</span>
+      <h2>实时日志</h2>
+      <span class="hint" id="log-hint">每行前面的 [设备名] 说明是哪台手机</span>
+      <div class="h-btns">
+        <button class="btn" id="btn-clear">清屏</button>
+        <button class="btn danger" id="btn-stopall">全部停止</button>
+      </div>
+    </div>
+    <pre id="log" class="log"></pre>
+  </section>
+
+  <!-- ④ 备份 -->
+  <section class="card">
+    <div class="card-h">
+      <span class="num">4</span>
+      <h2>项目备份 / 撤回</h2>
+      <span class="hint">手动存快照，不满意可以撤回上一版（自动备份已关闭）</span>
+      <div class="h-btns">
+        <button class="btn" id="btn-snap">现在存一份</button>
+        <button class="btn" id="btn-openfolder">打开备份文件夹</button>
+      </div>
+    </div>
+    <div id="snaps" class="snaps"></div>
+    <p class="tip" id="snap-tip">快照位置：E:\项目备份\刷金币工具箱\历史\</p>
+  </section>
+</main>
+
+<footer class="foot">
+  关掉这个网页没事，任务照旧在跑；关掉那个黑色命令行窗口才会停。
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

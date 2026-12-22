@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <color name="bg">#0A0B0D</color>
+  <color name="card">#14171D</color>
+  <color name="card2">#191D24</color>
+  <color name="line">#262C36</color>
+  <color name="line2">#323A47</color>
+  <color name="txt">#E9ECF1</color>
+  <color name="txt2">#AEB6C2</color>
+  <color name="mut">#7D8794</color>
+  <color name="green">#3DDC84</color>
+  <color name="green_d">#21B96A</color>
+  <color name="gold">#F5C66B</color>
+  <color name="red">#FF6B6B</color>
+  <color name="blue">#64A9FF</color>
+  <color name="greendark">#06231A</color>
+</resources>

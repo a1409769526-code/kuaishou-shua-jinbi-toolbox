@@ -1,0 +1,118 @@
+/* gui/web/style.css —— 暗色面板（多设备版） */
+:root{
+  --bg:#0a0b0d; --card:#14171d; --card2:#1a1e26; --line:#242a34;
+  --tx:#e8edf4; --tx2:#98a3b3; --green:#3ddc84; --green2:#22c55e;
+  --gold:#f5c66b; --red:#ef5b5b; --blue:#5aa9f5;
+}
+*{box-sizing:border-box}
+body{
+  margin:0; background:var(--bg); color:var(--tx);
+  font:15px/1.55 "Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+  padding-bottom:40px;
+}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:22px 26px 10px;}
+.brand{display:flex;align-items:center;gap:14px}
+.logo{
+  width:52px;height:52px;border-radius:14px;display:grid;place-items:center;
+  background:linear-gradient(160deg,#3ddc84,#0f9d58);color:#06231a;font-size:26px;font-weight:800;
+}
+h1{margin:0;font-size:26px;letter-spacing:.5px}
+.brand p{margin:2px 0 0;color:var(--tx2);font-size:13px}
+.hstate{
+  display:flex;align-items:center;gap:8px;background:#11141a;border:1px solid var(--line);
+  padding:8px 14px;border-radius:999px;color:var(--tx2);font-size:13px;
+}
+.hstate .dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+
+main{max-width:1180px;margin:0 auto;padding:10px 20px;display:flex;flex-direction:column;gap:16px}
+
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px 18px}
+.card-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.card-h h2{margin:0;font-size:17px}
+.num{
+  width:24px;height:24px;border-radius:50%;display:grid;place-items:center;
+  background:#221d10;color:var(--gold);border:1px solid #3a2f16;font-size:13px;font-weight:700;
+}
+.hint{color:var(--tx2);font-size:12px;margin-left:auto}
+.h-btns{display:flex;gap:8px;flex-wrap:wrap}
+
+.btn{
+  background:#20252f;color:var(--tx);border:1px solid #2c3340;border-radius:10px;
+  padding:9px 14px;font-size:13px;cursor:pointer;font-family:inherit;
+}
+.btn:hover{background:#28303c}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:linear-gradient(180deg,#3ddc84,#28b463);color:#06231a;font-weight:700;border:0}
+.btn.danger{background:#2a1414;color:#f08585;border-color:#3d1d1d}
+.btn.small{padding:6px 10px;font-size:12px}
+
+/* 设备卡 */
+.dev-list{display:flex;flex-direction:column;gap:12px}
+.dev{border:1px solid var(--line);border-radius:14px;background:var(--card2);padding:14px}
+.dev.run{border-color:#1f6b45;box-shadow:inset 0 0 0 1px #1b5c3c}
+.dev-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.dev-name{font-size:16px;font-weight:700}
+.dev-sn{color:var(--tx2);font-size:12px}
+.tag{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid #2c3340;color:var(--tx2)}
+.tag.usb{color:#8fd0ff;border-color:#1d3a52;background:#0e1c27}
+.tag.wifi{color:#9df3c4;border-color:#1c4632;background:#0d2118}
+.tag.running{color:#06231a;background:var(--green);border-color:var(--green);font-weight:700}
+.dev-actions{margin-left:auto;display:flex;gap:8px}
+
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0}
+label.lb{color:var(--tx2);font-size:12px;min-width:56px}
+select{
+  background:#0f1216;color:var(--tx);border:1px solid #2c3340;border-radius:9px;
+  padding:8px 10px;font-size:13px;font-family:inherit;min-width:150px;
+}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{
+  display:flex;align-items:center;gap:6px;background:#0f1216;border:1px solid #2c3340;
+  border-radius:9px;padding:7px 11px;font-size:13px;cursor:pointer;user-select:none;
+}
+.chip.on{border-color:#2b6b48;background:#0f2018;color:#9df3c4}
+.chip.off{opacity:.45;cursor:not-allowed;text-decoration:line-through}
+.chip input{display:none}
+
+.mini{display:flex;gap:8px;flex-wrap:wrap}
+.mini .field{min-width:88px}
+.field{display:flex;flex-direction:column;gap:4px}
+.field label{color:var(--tx2);font-size:12px}
+input[type=number],input[type=text]{
+  background:#0f1216;color:var(--tx);border:1px solid #2c3340;border-radius:9px;
+  padding:8px 10px;font-size:13px;font-family:inherit;width:100%;
+}
+.grid-params{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.field.check{justify-content:flex-end}
+.cb{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px}
+.cb input{display:none}
+.cb span{
+  width:20px;height:20px;border-radius:6px;border:1px solid #2c3340;background:#0f1216;
+  display:grid;place-items:center;
+}
+.cb input:checked + span{background:var(--green);border-color:var(--green)}
+.cb input:checked + span::after{content:"✓";color:#06231a;font-size:14px;font-weight:800}
+
+.wireless-row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:14px}
+.wireless-row .field{min-width:130px}
+.tip{color:var(--tx2);font-size:12px;margin:12px 0 0;line-height:1.7}
+.tip b{color:var(--gold);font-weight:700}
+
+.log{
+  margin:0;background:#07080a;border:1px solid #1a1f27;border-radius:12px;
+  padding:12px 14px;height:300px;overflow:auto;font-size:12.5px;line-height:1.6;
+  font-family:Consolas,"Courier New",monospace;color:#b9c3d1;white-space:pre-wrap;word-break:break-all;
+}
+.log .ok{color:var(--green)}
+.log .warn{color:var(--gold)}
+.log .err{color:#ff8080}
+.log .ph{color:#4a5361}
+
+.snaps{display:flex;flex-direction:column;gap:8px}
+.snap{
+  display:flex;align-items:center;gap:10px;background:var(--card2);border:1px solid var(--line);
+  border-radius:10px;padding:9px 12px;font-size:13px;
+}
+.snap .n{font-family:Consolas,monospace;color:var(--tx2);font-size:12px}
+.snap .m{margin-left:auto}
+.foot{text-align:center;color:#5c6675;font-size:12px;padding:18px}

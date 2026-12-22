@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">刷金币助手</string>
+  <string name="acc_label">刷金币助手 · 自动执行</string>
+  <string name="acc_desc">用于自动点击本机上的快手/抖音/美团/河马剧场里的金币任务、宝箱、广告与视频。只有你点「开始运行」后才会动作，随时可以停。</string>
+</resources>

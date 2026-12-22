@@ -1,0 +1,1061 @@
+package com.qlks.helper;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.content.Intent;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Random;
+
+/**
+ * 无障碍自动化引擎：读屏幕文字 + 模拟点击/滑动。
+ * 所有动作都在用户点「开始运行」之后，随时可以停。
+ *
+ * v7.1 安全守卫：
+ *  1) 每一步动作前都检查前台包名，不是目标 App 就退回/重开，绝不在别的 App 里乱点；
+ *  2) 只点属于目标 App 的节点；
+ *  3) 任务页必须「真·金币页」才动手，搜索页/首页不点。
+ */
+public class AutoService extends AccessibilityService {
+
+    public static volatile AutoService I = null;
+
+    private volatile boolean running = false;
+    private Thread worker = null;
+    private final Handler MAIN = new Handler(Looper.getMainLooper());
+    private final Random RND = new Random();
+    private int W = 1080, H = 2400;
+
+    /** 当前一轮的目标包名，守卫用 */
+    private volatile String target = "";
+
+    /** 必须点不中的词 */
+    private static final String[] NEVER = {"快速通", "跳过今日任务", "放弃"};
+
+    /** 会跳到别的 App / 要下载安装的任务，一律不点 */
+    private static final String[] SKIP_TASK = {
+            "助力", "淘宝", "支付宝", "美团", "拼多多", "京东", "抖音", "微信", "QQ",
+            "下载", "安装", "安装后", "登录", "绑定", "授权", "邀请", "分享", "关注",
+            "直播间", "开播", "下单", "支付", "充值", "视频号", "快手号", "关注主播",
+            "输入", "填写", "手机号", "验证码", "评价", "好评", "五星", "客服"};
+
+    /** 搜索页特征词：出现这些就说明不在 feed/金币页 */
+    private static final String[] SEARCH_MARK =
+            {"历史搜索", "搜索发现", "猜你想搜", "换一换", "热搜榜", "搜索历史"};
+
+    /** 金币页特征词（A 组与 B 组同时出现才算） */
+    private static final String[] EARN_A = {"金币", "元宝", "现金", "余额"};
+    private static final String[] EARN_B = {"任务", "宝箱", "打卡", "签到", "去完成", "领取"};
+
+    /** 底栏词：出现说明大概率在首页 feed */
+    private static final String[] TAB_HOME = {"首页", "精选", "推荐", "同城", "关注"};
+
+    @Override
+    public void onServiceConnected() {
+        super.onServiceConnected();
+        I = this;
+        Logs.installCrash(getApplicationContext());
+        try {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            W = dm.widthPixels;
+            H = dm.heightPixels;
+        } catch (Throwable ignored) { }
+        Logs.add("[无障碍] 已连接，屏幕 " + W + "x" + H + "，可以开始运行了");
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        // v9.0：从前台窗口变化事件里记下当前包名。这样判断「现在在哪个 App」不用再读屏（读屏可能卡住）
+        try {
+            if (event == null) return;
+            if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                CharSequence p = event.getPackageName();
+                if (p != null && p.length() > 0) CUR = p.toString();
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    @Override
+    public void onInterrupt() { }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        I = null;
+        running = false;
+        Logs.add("[无障碍] 已断开（在系统设置里被关掉了）");
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        I = null;
+        running = false;
+        super.onDestroy();
+    }
+
+    public boolean isRunning() { return running; }
+
+    public static boolean ready() { return I != null; }
+
+    // ================= 控制 =================
+
+    public synchronized void startRun() {
+        if (running) { Logs.add("已经在运行了"); return; }
+        running = true;
+        try {
+            java.io.File dir = getExternalFilesDir(null);
+            if (dir != null) Logs.attach(new java.io.File(dir, "qlks-log.txt"));
+        } catch (Throwable ignored) { }
+        Notifier.show(this, "刷金币助手运行中", "点通知可回到界面；点「停止」结束");
+        try { KeepAlive.start(this); } catch (Throwable ignored) { }
+        Logs.add("[保活] 已挂前台服务，系统不容易把本 App 清掉（无障碍就不容易被关）");
+        worker = new Thread(new Runnable() {
+            @Override public void run() { loop(); }
+        }, "qlks-run");
+        worker.setDaemon(true);
+        worker.start();
+        Thread wd = new Thread(new Runnable() {
+            @Override public void run() {
+                int recovered = 0;
+                while (running) {
+                    if (!nap(10000)) break;
+                    try {
+                        long idle = (System.currentTimeMillis() - STEP_AT) / 1000;
+                        Logs.add("[心跳] 步骤=" + STEP + " | 已停 " + idle + " 秒");
+                        if (idle >= 75) {
+                            recovered++;
+                            Logs.add("[!] 已经 " + idle + " 秒没动静，自动恢复第 " + recovered + " 次（重开 App，不按返回）");
+                            // v9.4：不再按返回 —— 按两次返回会把 App 退到桌面，vivo 又不让后台拉起它，
+                            // 反而彻底卡死。这里只重新 startActivity（有悬浮窗权限就能从后台拉起）。
+                            nap(800);
+                            if (target != null && target.length() > 0) {
+                                try {
+                                    Intent li = getPackageManager().getLaunchIntentForPackage(target);
+                                    if (li != null) {
+                                        li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                        startActivity(li);
+                                    }
+                                } catch (Throwable ignored) { }
+                            }
+                            mark("恢复后继续");
+                            if (recovered >= 4) {
+                                Logs.add("[!] 连续恢复 4 次还是不动，先停下来。点「停止」再点「开始运行」即可重来");
+                                running = false;
+                                break;
+                            }
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            }
+        }, "qlks-watch");
+        wd.setDaemon(true);
+        wd.start();
+    }
+
+    public void stopRun() {
+        running = false;
+        target = "";
+        if (worker != null) worker.interrupt();
+        Notifier.hide(this);
+        try { KeepAlive.stop(this); } catch (Throwable ignored) { }
+        Logs.add("[停止] 已请求停止");
+    }
+
+    // ================= 主循环 =================
+
+    private void loop() {
+        Cfg c = Cfg.load(this);
+        target = c.pkg();
+        try {
+            Logs.add("=== 开始：" + c.appName() + " | 任务" + (c.tasks ? "√" : "×")
+                    + " 宝箱" + (c.chest ? "√" : "×")
+                    + " 广告" + (c.ads ? "√" : "×")
+                    + " 视频" + (c.feed ? "√" : "×")
+                    + " 循环" + (c.loop ? "√" : "×") + " ===");
+            int round = 0;
+            while (running) {
+                round++;
+                if (round > 1) Logs.add("—— 第 " + round + " 轮 ——");
+                mark("打开 App");
+                if (!openApp(c)) break;
+                if (!nap(2500)) break;
+                if (c.tasks) { mark("做金币任务"); doTasks(c); }
+                if (running && c.chest) { mark("开宝箱"); doChest(c); }
+                if (running && c.ads) { mark("看广告"); doAds(c); }
+                if (running && c.feed) { mark("刷视频"); doFeed(c); }
+                if (!c.loop) break;
+                mark("本轮结束休息");
+                Logs.add("本轮结束，休息 20 秒");
+                if (!nap(20000)) break;
+            }
+            mark("已完成");
+            Logs.add("=== 全部完成 ===");
+        } catch (Throwable t) {
+            Logs.add("[错误] " + t.getClass().getSimpleName() + ": " + t.getMessage());
+        } finally {
+            running = false;
+            Notifier.hide(this);
+            try { KeepAlive.stop(this); } catch (Throwable ignored) { }
+            Logs.add("[结束] 已停止运行");
+            saveLogFile();
+        }
+    }
+
+    /** 每轮结束把日志落盘，方便事后查 / 发给我看 */
+    private void saveLogFile() {
+        try {
+            java.io.File dir = getExternalFilesDir(null);
+            if (dir == null) return;
+            if (!dir.exists()) dir.mkdirs();
+            java.io.File f = new java.io.File(dir, "qlks-log.txt");
+            java.io.FileOutputStream out = new java.io.FileOutputStream(f, false);
+            out.write(Logs.dump().getBytes("UTF-8"));
+            out.close();
+            Logs.add("[日志] 已存到 " + f.getAbsolutePath());
+        } catch (Throwable ignored) { }
+    }
+
+    // ================= 打开 App =================
+
+    private boolean openApp(Cfg c) {
+        String pkg = c.pkg();
+        target = pkg;
+        if (pkg.length() > 0 && pkg.equals(curPkg())) return true;
+        Logs.add("[打开] " + c.appName() + "（" + pkg + "）");
+        Intent li = null;
+        try { li = getPackageManager().getLaunchIntentForPackage(pkg); } catch (Throwable ignored) { }
+        if (li == null) {
+            Logs.add("[!] 这台手机没装 " + c.appName() + "，请先安装它");
+            return false;
+        }
+        li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        // 第一次直接拉（我们的界面还在前台，系统允许）
+        try { startActivity(li); } catch (Throwable t) {
+            Logs.add("[!] 自动打开失败（" + t.getMessage() + "）");
+        }
+        for (int k = 0; k < 10 && running; k++) {
+            if (pkg.equals(curPkg())) { Logs.add("[打开] 已进入 " + c.appName()); return true; }
+            nap(700);
+        }
+        // 还不行：先回桌面再拉一次（有的机型第一次会被挡）
+        Logs.add("[打开] 没打开，换个方式再试一次");
+        try { performGlobalAction(GLOBAL_ACTION_HOME); } catch (Throwable ignored) { }
+        nap(800);
+        try { startActivity(li); } catch (Throwable ignored) { }
+        for (int k = 0; k < 10 && running; k++) {
+            if (pkg.equals(curPkg())) { Logs.add("[打开] 已进入 " + c.appName()); return true; }
+            nap(700);
+        }
+        // v9.5：第三种拉法 —— 直接发 CATEGORY_LAUNCHER 的 MAIN intent（有的系统只认这条）
+        Logs.add("[打开] 当前前台是 " + shortPkg() + "，再换一种方式拉一次");
+        try {
+            Intent t2 = new Intent(Intent.ACTION_MAIN);
+            t2.addCategory(Intent.CATEGORY_LAUNCHER);
+            t2.setPackage(pkg);
+            t2.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            startActivity(t2);
+        } catch (Throwable ignored) { }
+        for (int k = 0; k < 12 && running; k++) {
+            if (pkg.equals(curPkg())) { Logs.add("[打开] 已进入 " + c.appName()); return true; }
+            nap(600);
+        }
+        Logs.add("[等待] 请手动点开 " + c.appName() + "，我在等（最多 25 秒）");
+        Logs.add("[提示] 如果每次都打不开：设置 → 应用 → 刷金币助手 → 权限 → 打开「后台弹出界面 / 自启动」");
+        for (int i = 0; i < 25 && running; i++) {
+            if (pkg.equals(curPkg())) { Logs.add("[打开] 已进入 " + c.appName()); return true; }
+            nap(1000);
+        }
+        Logs.add("[!] 等不到 " + c.appName() + " 的前台界面，本轮放弃");
+        return false;
+    }
+
+    // ================= 守卫 =================
+
+    /** 前台是不是目标 App */
+    private boolean onTarget() {
+        String t = target;
+        if (t == null || t.length() == 0) return true;
+        return t.equals(curPkg());
+    }
+
+    /** 确保在目标 App 里：先退，退不回来就重开。返回是否成功 */
+    private boolean guard(Cfg c) {
+        if (!running) return false;
+        if (onTarget()) return true;
+        Logs.add("[守卫] 跑到「" + shortPkg() + "」去了，退回 " + c.appName());
+        for (int i = 0; i < 3 && running; i++) {
+            backOnce();
+            if (!nap(900)) return false;
+            if (onTarget()) { Logs.add("[守卫] 已回到 " + c.appName()); return true; }
+        }
+        return openApp(c);
+    }
+
+    private String shortPkg() {
+        String p = curPkg();
+        if (p == null || p.length() == 0) return "未知界面";
+        return p;
+    }
+
+    // ================= 做任务 =================
+
+    private static final String[] BTN_DO = {
+            "去领取", "立即领取", "去抽奖", "去瓜分", "领金币", "去逛逛", "去观看",
+            "去阅读", "去看看", "去完成", "去看剧", "领取奖励", "点击领取"};
+
+    /** 这一行标题里出现这些词，就整行不点（会跳别的 App / 要下载安装） */
+    private static final String[] ROW_SKIP = {
+            "搜索", "支付宝", "美团", "淘宝", "京东", "拼多多", "抖音", "微信", "QQ",
+            "下载", "安装", "桌面", "添加快捷", "领钱助手", "邀请", "分享", "关注",
+            "直播", "游戏", "充值", "借款", "保险", "贷款", "信用卡", "外卖", "打车",
+            "酒店", "机票", "招聘", "课程", "银行卡", "手机号", "绑定", "授权", "订阅",
+            "投币", "瓜分", "PK", "对战", "萌宠", "抽奖", "转盘", "彩票", "开店", "商家", "团购", "翻倍", "带货", "店铺",
+            "邀", "领养", "抓鸭", "开通", "会员", "助力", "新人", "好友", "福利社", "养鸡", "种树",
+            "盲盒", "摇一摇", "转一转", "刮刮乐"};
+
+    /** 一行任务：左边标题 + 右边按钮 */
+    private static class Row {
+        String title, btn;
+        int bx, by;
+    }
+
+    /** 明确不能点的按钮文字（点了一下就跳走/要付钱/要授权） */
+    private static final String[] BTN_BAD = {
+            "去邀请", "去开通", "去下载", "去安装", "去支付", "去充值", "去借款", "去申请",
+            "去认证", "去绑定", "去登录", "去授权", "去领养", "去抓鸭", "去PK", "去助力",
+            "去购买", "去下单", "去分享", "去关注", "去开播", "去提现", "去实名", "去添加",
+            "去签约", "去激活", "去贷款", "去办卡", "去预约", "去报名", "去加盟", "去投保"};
+    private static final String[] BTN_HEAD = {"去", "领", "立即", "点击", "签到", "开宝箱", "拆", "收"};
+
+    private boolean isDoButton(String t) {
+        if (t.length() == 0 || t.length() > 8) return false;
+        if (NodeUtil.containsAny(t, BTN_BAD)) return false;
+        if (NodeUtil.indexOfAny(t, BTN_DO) >= 0) return true;
+        for (String h : BTN_HEAD) if (t.startsWith(h)) return true;
+        return false;
+    }
+
+    private void doTasks(Cfg c) {
+        if (!guard(c)) return;
+        Logs.add("[任务] 去金币任务页");
+        if (!earnStrict()) {
+            if (!enterEarn(c)) { Logs.add("[任务] 没进到金币任务页，跳过"); return; }
+        }
+        if (!nap(2500)) return;
+
+        HashSet<String> done = new HashSet<String>();
+        int got = 0, idle = 0, noRead = 0;
+        long deadline = System.currentTimeMillis() + 8 * 60 * 1000L;
+        while (running && got < 24 && System.currentTimeMillis() < deadline) {
+            if (!guard(c)) return;
+            long s0 = stuckCount;          // v9.6：从循环开头算，earnStrict 里的超时也算上
+            if (!earnStrict()) {
+                Logs.add("[任务] 不在金币页，重新进");
+                if (!enterEarn(c)) { Logs.add("[任务] 进不回去，结束"); break; }
+                if (!nap(1200)) return;
+            }
+            closePopups();
+            if (!running) return;
+            Row r = pickRow(done, c);
+            if (r == null) {
+                if (stuckCount > s0) {
+                    // 这一屏读不出来（目标 App 卡），别再拿旧画面瞎翻，回首页重新进金币页
+                    Logs.add("[任务] 这一屏读不出来，先回首页再重新进金币页");
+                    if (!tapHomeTab()) tapHomeTabBlind();
+                    if (!nap(1500)) return;
+                    invalidate();
+                    if (!enterEarn(c)) { Logs.add("[任务] 回不去金币页，结束这一轮"); break; }
+                    if (!nap(2000)) return;
+                    idle = 0;
+                    continue;
+                }
+                if (nodes().isEmpty()) {
+                    if (++noRead > 6) { Logs.add("[任务] 一直读不到画面，这一轮先结束"); break; }
+                    Logs.add("[任务] 画面还没加载出来，等 2 秒再看（第 " + noRead + " 次）");
+                    if (!nap(2000)) return;
+                    invalidate();
+                    continue;
+                }
+                noRead = 0;
+                if (++idle > 8) { Logs.add("[任务] 这一页能做的都做了"); break; }
+                Logs.add("[任务] 这屏没有能做的，往下翻");
+                scrollDown();
+                if (!nap(1800)) return;
+                invalidate();
+                continue;
+            }
+            idle = 0;
+            noRead = 0;
+            done.add(norm(r.title));
+            got++;
+            Logs.add("[任务 " + got + "] " + trim(r.title) + " →「" + r.btn + "」");
+            tapAt(r.bx, r.by);
+            if (!nap(3200)) return;
+            invalidate();
+            invalidate();
+            afterTask(c);
+        }
+        if (running) Logs.add("[任务] 一共做了 " + got + " 项");
+    }
+
+    /** 按「整行」判断：右边有领取按钮 + 左边标题看着能点，才返回 */
+    private Row pickRow(HashSet<String> done, Cfg c) {
+        for (AccessibilityNodeInfo n : nodes()) {
+            String t = NodeUtil.txt(n);
+            if (!isDoButton(t)) continue;
+            if (!NodeUtil.inPkg(n, target)) continue;
+            Rect rb = NodeUtil.rect(n);
+            if (rb.centerX() < W * 0.60) continue;        // 只要右侧按钮
+            if (rb.centerY() > H * 0.90) continue;        // 底栏不要
+            if (isDanger(t)) continue;
+            String row = rowText(rb.centerY(), rb.centerX());
+            if (row.length() == 0) continue;
+            if (NodeUtil.containsAny(row, ROW_SKIP)) continue;
+            if (!c.ads && row.contains("广告")) continue;   // 没勾「看广告」就不碰广告任务
+            if (NodeUtil.containsAny(row, NEVER)) continue;
+            if (done.contains(norm(row))) continue;
+            Row r = new Row();
+            r.title = row.length() > 22 ? row.substring(0, 22) : row;
+            r.btn = t;
+            r.bx = rb.centerX();
+            r.by = rb.centerY();
+            return r;
+        }
+        return null;
+    }
+
+    /** 把按钮左边、同一行的文字拼起来，用来判断这一行是什么任务 */
+    private String rowText(int cy, int bx) {
+        StringBuilder sb = new StringBuilder();
+        for (AccessibilityNodeInfo n : nodes()) {
+            if (!NodeUtil.inPkg(n, target)) continue;
+            String t = NodeUtil.txt(n);
+            if (t.length() == 0) continue;
+            Rect r = NodeUtil.rect(n);
+            if (r.left >= bx) continue;
+            if (Math.abs(r.centerY() - cy) > 95) continue;
+            if (r.centerX() > W * 0.62) continue;
+            if (sb.indexOf(t) >= 0) continue;
+            if (t.length() <= 1) continue;
+            boolean allDigit = true;
+            for (int i = 0; i < t.length(); i++) {
+                char ch = t.charAt(i);
+                if ((ch >= '0' && ch <= '9') || ch == ' ' || ch == ':' || ch == '.' || ch == '/' || ch == '%') continue;
+                allDigit = false; break;
+            }
+            if (allDigit) continue;
+            sb.append(t).append(' ');
+            if (sb.length() > 60) break;
+        }
+        return sb.toString().trim();
+    }
+
+    /** 点了任务之后：收奖励 / 看广告 / 在新页面待一会儿 / 回金币页 */
+    private void afterTask(Cfg c) {
+        if (isAdPage()) { Logs.add("[任务] 是广告，看一会儿"); waitAd(c); return; }
+        for (int i = 0; i < 3 && running; i++) {
+            invalidate();
+            AccessibilityNodeInfo n = findInTarget(new String[]{"立即领取", "开心收下", "知道了", "确定", "好的"});
+            if (n == null || isDanger(NodeUtil.txt(n))) break;
+            Logs.add("[任务] 点「" + trim(NodeUtil.txt(n)) + "」收下");
+            tapNode(n);
+            if (!nap(1400)) return;
+        }
+        invalidate();
+        if (!earnStrict()) {
+            int waitSec = c.adWatchSec < 30 ? c.adWatchSec : 30;
+            if (pageTextN().length() < 200) {
+                Logs.add("[任务] 进了视频/广告页，等 " + waitSec + " 秒");
+                if (!nap(waitSec * 1000L)) return;
+            } else {
+                Logs.add("[任务] 到新页面了，待 8 秒再回去");
+                if (!nap(8000)) return;
+            }
+            for (int i = 0; i < 3 && running; i++) {
+                invalidate();
+                AccessibilityNodeInfo x = findClose();
+                if (x == null) break;
+                Logs.add("[任务] 关掉「" + trim(NodeUtil.txt(x)) + "」");
+                tapNode(x);
+                if (!nap(1300)) return;
+            }
+        }
+        for (int i = 0; i < 6 && running; i++) {
+            invalidate();
+            if (earnStrict()) return;
+            // 先试底栏（点「首页」不会退出 App）；只有底栏点不动才按返回，且按完立刻检查有没有被退到桌面
+            if (tapHomeTab()) { if (!nap(1200)) return; continue; }
+            if (!safeBack(c)) return;
+            if (!nap(1200)) return;
+        }
+        invalidate();
+        if (!earnStrict()) {
+            int k = 0;
+            for (int i = 0; i < 4 && running; i++) {
+                invalidate();
+                if (earnStrict()) return;
+                if (tapHomeTab()) { if (!nap(1200)) return; continue; }
+                if (!safeBack(c)) return;
+                k++;
+                if (!nap(1100)) return;
+            }
+            if (k > 0) Logs.add("[任务] 还没回到金币页，下一轮再试");
+        }
+    }
+
+    /**
+     * 按返回，但绝不把目标 App 退到桌面（v9.0 修复）：
+     * 一旦发现已经不在目标 App（被退到桌面/别的 App），立刻把它拉回来，
+     * 不再继续按返回 —— 以前就是这里连按 6 次把快手按回桌面，然后 vivo 不让后台拉起，整轮白跑。
+     */
+    private boolean safeBack(Cfg c) {
+        if (!running) return false;
+        if (!onTarget()) { openApp(c); return running; }
+        // v9.7：任务/宝箱流程里一律不按返回（返回会把 App 退到桌面，vivo 又不让后台拉回来）
+        if (tapHomeTab()) { nap(700); return running; }
+        return tapHomeTabBlind();
+    }
+
+    /** 点底栏的「首页 / 精选 / 推荐」回到刷视频页 */
+    private boolean tapHomeTab() {
+        AccessibilityNodeInfo best = null;
+        for (AccessibilityNodeInfo x : findAllN(TAB_HOME)) {
+            if (!NodeUtil.inPkg(x, target)) continue;
+            String s = NodeUtil.txt(x);
+            if (s.length() == 0 || s.length() > 4) continue;
+            Rect r = NodeUtil.rect(x);
+            if (r.centerY() < H * 0.82) continue;      // 只要底栏
+            best = x;
+            break;
+        }
+        if (best == null) return false;
+        Logs.add("[导航] 点底栏「" + trim(NodeUtil.txt(best)) + "」");
+        tapNode(best);
+        return true;
+    }
+    private boolean enterEarn(Cfg c) {
+        int backs = 0, claims = 0;
+        for (int i = 0; i < 10 && running; i++) {
+            if (!guard(c)) return false;
+            invalidate();
+            if (earnStrict()) return true;
+            if (isAdPage()) { Logs.add("[任务] 先把广告处理掉"); waitAd(c); continue; }
+            if (claims < 2) {
+                AccessibilityNodeInfo claim = findInTarget(new String[]{"领取奖励", "开心收下", "立即领取", "收下奖励"});
+                if (claim != null) {
+                    claims++;
+                    Logs.add("[任务] 先收下「" + trim(NodeUtil.txt(claim)) + "」");
+                    tapNode(claim);
+                    if (!nap(1400)) return false;
+                    continue;
+                }
+            }
+            // 回到底栏「首页」，再从底栏进金币页
+            if (backs >= 1) {
+                AccessibilityNodeInfo en = null;
+                for (AccessibilityNodeInfo x : findAllN(Cfg.EARN_ENTRY)) {
+                    String s = NodeUtil.txt(x);
+                    if (s.length() == 0 || s.length() > 12) continue;
+                    if (!NodeUtil.inPkg(x, target)) continue;
+                    if (isDanger(s)) continue;
+                    en = x;
+                    break;
+                }
+                if (en != null) {
+                    Logs.add("[任务] 点入口「" + trim(NodeUtil.txt(en)) + "」");
+                    tapNode(en);
+                    if (!nap(2400)) return false;
+                    continue;
+                }
+            }
+            Logs.add("[任务] 退出当前页面（第 " + (backs + 1) + " 次）");
+            backs++;
+            if (!tapHomeTab()) tapHomeTabBlind();
+            if (!nap(1200)) return false;
+        }
+        return earnStrict();
+    }
+    /** 严格判定：真的在金币任务页（搜索页、别的活动页一律不算） */
+    private boolean earnStrict() {
+        String t = pageTextN();
+        if (t.length() == 0) return false;
+        if (NodeUtil.containsAny(t, SEARCH_MARK)) return false;
+        if (t.indexOf("任务中心") >= 0) return true;
+        int cnt = 0;
+        for (AccessibilityNodeInfo n : nodes()) {
+            if (!isDoButton(NodeUtil.txt(n))) continue;
+            Rect r = NodeUtil.rect(n);
+            if (r.centerX() < W * 0.60) continue;
+            cnt++;
+            if (cnt >= 3) return true;
+        }
+        return false;
+    }
+
+    /** 去重用的键：去掉数字和标点，只留前面几个字 */
+    private static String norm(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch >= '0' && ch <= '9') continue;
+            if (ch == ' ' || ch == '·' || ch == '|' || ch == '-' || ch == ',') continue;
+            sb.append(ch);
+            if (sb.length() >= 10) break;
+        }
+        return sb.toString();
+    }
+
+    // ================= 开宝箱 =================
+
+    private void doChest(Cfg c) {
+        if (!guard(c)) return;
+        Logs.add("[宝箱] 找浮动宝箱");
+        if (!earnStrict()) {
+            if (!enterEarn(c)) { Logs.add("[宝箱] 没到金币页，跳过"); return; }
+            if (!nap(1200)) return;
+        }
+        for (int i = 0; i < 4 && running; i++) {
+            invalidate();
+            AccessibilityNodeInfo n = pickChest();
+            if (n == null) { Logs.add("[宝箱] 这屏没看到宝箱"); break; }
+            Logs.add("[宝箱] 点「" + trim(NodeUtil.txt(n)) + "」");
+            tapNode(n);
+            if (!nap(2600)) return;
+            invalidate();
+            closePopups();
+            AccessibilityNodeInfo ok = findInTarget(new String[]{"开心收下", "立即领取", "知道了", "确定"});
+            if (ok != null) { tapNode(ok); if (!nap(1300)) return; }
+        }
+    }
+
+    /** 浮动宝箱只可能在右下角，且不能是推广别家 App 的按钮 */
+    private AccessibilityNodeInfo pickChest() {
+        String[] kws = {"点击领", "点击开", "开宝箱", "拆红包", "领红包", "宝箱"};
+        String[] no = {"登录", "支付宝", "蚂蚁", "森林", "淘宝", "美团", "微信", "邀请", "好友", "下载"};
+        for (AccessibilityNodeInfo n : nodes()) {
+            String t = NodeUtil.txt(n);
+            if (t.length() == 0 || t.length() > 10) continue;
+            if (!NodeUtil.inPkg(n, target)) continue;
+            if (NodeUtil.indexOfAny(t, kws) < 0) continue;
+            if (NodeUtil.containsAny(t, no)) continue;
+            if (isDanger(t)) continue;
+            Rect r = NodeUtil.rect(n);
+            if (r.centerY() < H * 0.78) continue;      // 右下角
+            if (r.centerX() < W * 0.58) continue;
+            return n;
+        }
+        return null;
+    }
+
+    // ================= 广告打卡 =================
+
+    private void doAds(Cfg c) {
+        if (!guard(c)) return;
+        Logs.add("[广告] 开始，最多 " + c.adsMax + " 个，每个至少看 " + c.adWatchSec + " 秒");
+        int ok = 0;
+        for (int i = 1; i <= c.adsMax && running; i++) {
+            if (!guard(c)) return;
+            if (!earnStrict()) {
+                if (!enterEarn(c)) { Logs.add("[广告] 进不去金币页，结束"); break; }
+                nap(1500);
+            }
+            AccessibilityNodeInfo n = findInTarget(new String[]{
+                    "去观看", "看广告", "立即观看", "去打卡", "看视频领", "领奖励", "去领取"});
+            if (n == null) { Logs.add("[广告] 没有可点的广告入口了，结束"); break; }
+            String label = NodeUtil.txt(n);
+            if (isDanger(label)) continue;
+            Logs.add("[广告] 第 " + i + "/" + c.adsMax + " 个 →「" + trim(label) + "」");
+            tapNode(n);
+            if (!nap(2600)) return;
+            if (waitAd(c)) ok++;
+        }
+        if (running) Logs.add("[广告] 结束，本次完成 " + ok + " 个");
+        closePopups();
+    }
+
+    /** 等到广告看完并关掉；返回是否真的看到了广告页 */
+    private boolean waitAd(Cfg c) {
+        int need = c.adWatchSec < 45 ? 45 : c.adWatchSec;   // 广告少于 45 秒常常不算数
+        Logs.add("[广告] 等 " + need + " 秒（看满才算数）");
+        long end = System.currentTimeMillis() + need * 1000L;
+        boolean sawAd = false;
+        while (System.currentTimeMillis() < end && running) {
+            String t = pageTextN();
+            if (NodeUtil.containsAny(t, Cfg.AD_PAGE)) sawAd = true;
+            if (NodeUtil.containsAny(t, Cfg.AD_DONE)) break;
+            if (!onTarget()) {
+                // 广告把别的 App 拉起来了：不点它，退回目标 App
+                Logs.add("[广告] 被拉到「" + shortPkg() + "」，退回");
+                for (int i = 0; i < 3 && running; i++) {
+                    backOnce();
+                    if (!nap(800)) break;
+                    if (onTarget()) break;
+                }
+                if (!onTarget()) return sawAd;
+            }
+            if (!nap(1500)) return sawAd;
+        }
+        // 广告看完了：把它关掉（只点关闭类，绝不点「立即下载 / 立即确认 / 提取」）
+        int backN = 0;
+        for (int k = 0; k < 8 && running; k++) {
+            if (!onTarget()) break;
+            invalidate();
+            String t = pageTextN();
+            boolean adLike = isAdPage() || NodeUtil.containsAny(t, Cfg.AD_PAGE) || t.length() < 200;
+            if (!adLike) break;
+            AccessibilityNodeInfo x = findClose();
+            if (x != null) {
+                Logs.add("[广告] 关掉：" + trim(NodeUtil.txt(x)));
+                tapNode(x);
+                if (!nap(1600)) return sawAd;
+                continue;
+            }
+            if (backN < 5) { backN++; Logs.add("[广告] 没有关闭按钮，按一次返回"); backOnce(); if (!nap(1600)) return sawAd; }
+            else break;
+        }
+        closePopups();
+        return sawAd;
+    }
+
+    // ================= 刷视频 =================
+
+    private void doFeed(Cfg c) {
+        if (c.swipes <= 0) { Logs.add("[视频] 条数设成 0，跳过"); return; }
+        if (!guard(c)) return;
+        // 先退出搜索页 / 金币页，回到 feed
+        for (int i = 0; i < 3 && running; i++) {
+            String t = pageTextN();
+            boolean search = NodeUtil.containsAny(t, SEARCH_MARK);
+            if (search || earnStrict()) {
+                Logs.add(search ? "[视频] 先退出搜索页" : "[视频] 先退出金币页");
+                // v8.3：点底栏「首页」回 feed，绝不按返回（按返回会退出快手，vivo 后台起不来就死在这里）
+                if (!tapHomeTab()) {
+                    Logs.add("[视频] 没找到底栏首页，直接用首页 Activity");
+                    openApp(c);
+                }
+                if (!nap(1600)) return;
+            } else break;
+        }
+        if (!guard(c)) return;
+        Logs.add("[视频] 开始上滑 " + c.swipes + " 条，每条停留约 " + c.watchSec + " 秒");
+        int done = 0;
+        for (int i = 1; i <= c.swipes && running; i++) {
+            mark("刷视频 " + i + "/" + c.swipes);
+            if (!guard(c)) return;
+            closePopups();
+            if (!nap(c.watchSec * 1000L + RND.nextInt(2500))) return;
+            if (!guard(c)) return;
+            swipeUp();
+            if (!nap(1600)) return;
+            done++;
+            mark("刷视频 " + done + "/" + c.swipes);
+            Logs.add("[视频] " + done + "/" + c.swipes);
+            if (!onTarget()) continue;
+            AccessibilityNodeInfo ad = findInTarget(new String[]{"跳过广告", "关闭广告"});
+            if (ad != null) {
+                nap(1800);
+                AccessibilityNodeInfo close = findInTarget(new String[]{"关闭广告", "跳过广告"});
+                if (close != null) { tapNode(close); nap(1000); }
+            }
+            AccessibilityNodeInfo box = findInTargetExact(new String[]{"开宝箱", "拆红包", "领红包"});
+            if (box != null) { tapNode(box); nap(1500); closePopups(); }
+        }
+        if (running) Logs.add("[视频] 完成 " + done + " 条");
+    }
+
+    // ================= 基础动作 =================
+
+    private AccessibilityNodeInfo root() {
+        try { return getRootInActiveWindow(); } catch (Throwable t) { return null; }
+    }
+
+    // ===== v7.2 读屏快照缓存 =====
+    // 无障碍每遍历一次都要跟目标 App 走 binder，页面重（直播间 / 长列表）时一次遍历能卡十几秒。
+    // 这里把一次读屏的结果缓存 1.2 秒，同一轮判断全部复用，遍历次数降到原来的 1/5 左右。
+    private long snapAt = 0L;
+    private AccessibilityNodeInfo snapRoot = null;
+    private java.util.List<AccessibilityNodeInfo> snapList = null;
+    /** 读屏专用线程池：超时能放弃等待，不会再拖死引擎 */
+    private final java.util.concurrent.ExecutorService POOL =
+            java.util.concurrent.Executors.newCachedThreadPool();
+    private volatile long stuckCount = 0L;
+    private volatile long lastStuckAt = 0L;
+    private java.util.List<AccessibilityNodeInfo> lastGood = null;
+    /** 引擎当前在哪一步（心跳用它判断有没有卡住），不碰任何无障碍接口 */
+    private volatile String STEP = "待机";
+    private volatile long STEP_AT = System.currentTimeMillis();
+    /** 当前前台包名（由无障碍窗口事件维护，不读屏） */
+    private volatile String CUR = "";
+
+    private void mark(String s) { STEP = s; STEP_AT = System.currentTimeMillis(); }
+
+    private java.util.List<AccessibilityNodeInfo> nodes() {
+        long now = System.currentTimeMillis();
+        if (snapList != null && now - snapAt < 4000L) return snapList;
+        // 刚卡过一次就别马上再读：目标 App 主线程还在忙，连读只会连环超时
+        if (lastStuckAt > 0 && now - lastStuckAt < 2500L) {
+            if (lastGood != null) return lastGood;
+            return new java.util.ArrayList<AccessibilityNodeInfo>();
+        }
+
+        // v9.0 关键修复：读屏放到独立线程里做，最多等 6 秒。
+        // 目标 App 卡住时 binder 调用会一直不返回，以前整条引擎线程就冻在那里（「跑几下就不动」的根因）。
+        final java.util.List<AccessibilityNodeInfo>[] box = new java.util.List[1];
+        long t0 = System.currentTimeMillis();
+        java.util.concurrent.Future<?> f = POOL.submit(new Runnable() {
+            @Override public void run() {
+                try {
+                    AccessibilityNodeInfo r = getRootInActiveWindow();
+                    box[0] = NodeUtil.all(r);
+                } catch (Throwable ignored) { }
+            }
+        });
+        try {
+            f.get(9000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Throwable t) {
+            f.cancel(true);
+            stuckCount++;
+            lastStuckAt = System.currentTimeMillis();
+            Logs.add("[!] 读屏 9 秒没回来（第 " + stuckCount + " 次），这次先跳过，用上一次的画面继续");
+            if (lastGood != null) return lastGood;
+            return new java.util.ArrayList<AccessibilityNodeInfo>();
+        }
+        long dt = System.currentTimeMillis() - t0;
+        if (dt > 2500L) Logs.add("[慢] 读一次屏用了 " + dt + " 毫秒（页面太重）");
+        java.util.List<AccessibilityNodeInfo> r = box[0];
+        if (r == null) r = new java.util.ArrayList<AccessibilityNodeInfo>();
+        snapList = r;
+        snapAt = System.currentTimeMillis();
+        lastGood = r;
+        return r;
+    }
+
+    /** 让下一次判断重新读屏 */
+    private void invalidate() { snapList = null; snapAt = 0L; snapRoot = null; }
+
+    private java.util.List<AccessibilityNodeInfo> findAllN(String[] kws) {
+        java.util.List<AccessibilityNodeInfo> out = new java.util.ArrayList<AccessibilityNodeInfo>();
+        for (AccessibilityNodeInfo n : nodes()) {
+            String t = NodeUtil.txt(n);
+            if (t.length() == 0) continue;
+            if (!NodeUtil.onScreen(n)) continue;
+            if (NodeUtil.containsAny(t, kws)) out.add(n);
+        }
+        return out;
+    }
+
+    private String pageTextN() {
+        StringBuilder sb = new StringBuilder();
+        for (AccessibilityNodeInfo n : nodes()) {
+            String t = NodeUtil.txt(n);
+            if (t.length() > 0) sb.append(t).append('|');
+            if (sb.length() > 4000) break;
+        }
+        return sb.toString();
+    }
+
+    private AccessibilityNodeInfo findExactN(String w) {
+        for (AccessibilityNodeInfo n : nodes()) {
+            if (!NodeUtil.onScreen(n)) continue;
+            if (w.equals(NodeUtil.txt(n))) return n;
+        }
+        return null;
+    }
+
+    private String curPkg() {
+        // v9.0：优先用窗口事件记下来的包名（不读屏，绝不会卡）；没有历史时再退回读屏
+        String c = CUR;
+        if (c != null && c.length() > 0) return c;
+        AccessibilityNodeInfo r = root();
+        if (r == null) return "";
+        CharSequence p = r.getPackageName();
+        return p == null ? "" : p.toString();
+    }
+
+    private boolean isDanger(String t) {
+        return NodeUtil.containsAny(t, Cfg.DANGER) || NodeUtil.containsAny(t, NEVER);
+    }
+
+    /** 只有真正的关闭控件才算（避免把 base64 里的大写 X 当关闭按钮） */
+    private static boolean isCloseText(String t) {
+        if (t == null) return false;
+        t = t.trim();
+        if (t.length() == 0) return false;
+        if (t.length() <= 3) {
+            if (t.equals("×") || t.equals("✕") || t.equals("X") || t.equals("x") || t.equals("╳")) return true;
+        }
+        if (t.length() > 12) return false;
+        String low = t.toLowerCase();
+        if (low.contains("close") || low.contains("dismiss") || low.contains("exit")) return true;   // close_view / close_btn
+        if (t.contains("关闭")) return true;
+        if (t.contains("跳过")) return true;
+        if (t.contains("知道了")) return true;
+        return false;
+    }
+
+    private AccessibilityNodeInfo findClose() {
+        for (AccessibilityNodeInfo n : nodes()) {
+            if (!NodeUtil.inPkg(n, target)) continue;
+            String t = NodeUtil.txt(n);
+            if (!isCloseText(t)) continue;
+            if (isDanger(t)) continue;
+            if (NodeUtil.containsAny(t, new String[]{"详情", "下载", "安装", "立即"})) continue;
+            Rect r = NodeUtil.rect(n);
+            if (r.width() <= 0 || r.height() <= 0) continue;
+            return n;
+        }
+        return null;
+    }
+
+    private boolean isAdPage() {
+        String t = pageTextN();
+        if (t.length() == 0) return false;
+        if (earnStrict()) return false;                 // 金币任务页上出现「领取奖励」不算广告
+        if (NodeUtil.containsAny(t, new String[]{"跳过广告", "关闭广告", "秒后可关闭",
+                "继续观看", "再看", "看详情"})) return true;
+        return false;
+    }
+
+    /** 只在目标 App 里找按钮 */
+    private AccessibilityNodeInfo findInTarget(String[] kws) {
+        List<AccessibilityNodeInfo> list = findAllN(kws);
+        for (AccessibilityNodeInfo n : list) {
+            if (NodeUtil.inPkg(n, target)) return n;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findInTargetExact(String[] kws) {
+        for (String w : kws) {
+            AccessibilityNodeInfo n = findExactN(w);
+            if (n != null && NodeUtil.inPkg(n, target)) return n;
+        }
+        return null;
+    }
+
+    private void tapNode(AccessibilityNodeInfo n) {
+        if (n == null) return;
+        if (!NodeUtil.inPkg(n, target)) { Logs.add("[守卫] 不是目标 App 的按钮，不点"); return; }
+        if (!onTarget()) { Logs.add("[守卫] 前台已变，先不点"); return; }
+        if (isDanger(NodeUtil.txt(n))) { Logs.add("[守卫] 危险按钮，不点"); return; }
+        // v7.2：不再用 performAction(ACTION_CLICK) —— 它是同步调用，目标 App 卡住时会把引擎一起挂死；
+        // 改成按坐标发手势，异步返回，卡不住。
+        int x = NodeUtil.cx(n), y = NodeUtil.cy(n);
+        if (x <= 0 || y <= 0) return;
+        tapAt(x, y);
+    }
+
+    private void tapAt(int x, int y) {
+        try {
+            Path p = new Path();
+            p.moveTo(x, y);
+            p.lineTo(x + 1, y + 1);
+            GestureDescription.Builder b = new GestureDescription.Builder();
+            b.addStroke(new GestureDescription.StrokeDescription(p, 0, 60));
+            dispatchGesture(b.build(), null, MAIN);
+        } catch (Throwable ignored) { }
+    }
+
+    private void swipeUp() {
+        if (!onTarget()) return;
+        try {
+            int x = W / 2 + RND.nextInt(60) - 30;
+            Path p = new Path();
+            p.moveTo(x, H * 0.78f);
+            p.lineTo(x, H * 0.28f);
+            GestureDescription.Builder b = new GestureDescription.Builder();
+            b.addStroke(new GestureDescription.StrokeDescription(p, 0, 260));
+            dispatchGesture(b.build(), null, MAIN);
+        } catch (Throwable ignored) { }
+    }
+
+    private void scrollDown() {
+        if (!onTarget()) return;
+        try {
+            int x = W / 2;
+            Path p = new Path();
+            p.moveTo(x, H * 0.70f);
+            p.lineTo(x, H * 0.34f);
+            GestureDescription.Builder b = new GestureDescription.Builder();
+            b.addStroke(new GestureDescription.StrokeDescription(p, 0, 320));
+            dispatchGesture(b.build(), null, MAIN);
+        } catch (Throwable ignored) { }
+    }
+
+    private void scrollUp() {
+        if (!onTarget()) return;
+        try {
+            int x = W / 2;
+            Path p = new Path();
+            p.moveTo(x, H * 0.34f);
+            p.lineTo(x, H * 0.66f);
+            GestureDescription.Builder b = new GestureDescription.Builder();
+            b.addStroke(new GestureDescription.StrokeDescription(p, 0, 320));
+            dispatchGesture(b.build(), null, MAIN);
+        } catch (Throwable ignored) { }
+    }
+
+    /** 读屏读不出来时用：盲点左下角「首页」tab（位置固定，点了不会退出 App） */
+    private boolean tapHomeTabBlind() {
+        if (!onTarget()) return false;
+        tapAt((int)(W * 0.055), (int)(H * 0.963));
+        Logs.add("[导航] 盲点底部「首页」（读屏读不出来时用）");
+        return true;
+    }
+
+    private void backOnce() {
+        try { performGlobalAction(GLOBAL_ACTION_BACK); } catch (Throwable ignored) { }
+    }
+
+    /** 关弹窗：只点温和的关闭词，绝不点「取消/放弃」误伤任务 */
+    private void closePopups() {
+        for (int i = 0; i < 3 && running; i++) {
+            if (!onTarget()) return;
+            List<AccessibilityNodeInfo> cs = findAllN(Cfg.CLOSERS);
+            AccessibilityNodeInfo hit = null;
+            for (AccessibilityNodeInfo n : cs) {
+                String t = NodeUtil.txt(n);
+                if (t.length() > 12) continue;
+                if (t.contains("取消")) continue;
+                if (!NodeUtil.inPkg(n, target)) continue;
+                if (isDanger(t)) continue;
+                hit = n;
+                break;
+            }
+            if (hit == null) return;
+            Logs.add("[弹窗] 关：" + trim(NodeUtil.txt(hit)));
+            tapNode(hit);
+            if (!nap(1200)) return;
+        }
+    }
+
+    private String trim(String s) {
+        if (s == null) return "";
+        s = s.replace('\n', ' ').trim();
+        return s.length() > 14 ? s.substring(0, 14) + "…" : s;
+    }
+
+    /** 可被打断的等待；返回 false 表示已被叫停 */
+    private boolean nap(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end) {
+            if (!running) return false;
+            long left = end - System.currentTimeMillis();
+            try {
+                Thread.sleep(Math.max(50, Math.min(200, left)));
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        return running;
+    }
+}

@@ -1,0 +1,397 @@
+package com.qlks.helper;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
+import android.widget.EditText;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
+
+/** 主界面：全部中文，卡片式，点一下就能跑 */
+public class MainActivity extends Activity implements Logs.L {
+
+    private TextView tvAccState, btnAcc, tvPkgHint, tvStatus, tvLog, btnStart, btnStop, tvOverlay;
+    private TextView[] tiles;
+    private View rowTasks, rowChest, rowAds, rowFeed, rowLoop;
+    private TextView boxTasks, boxChest, boxAds, boxFeed, boxLoop;
+    private EditText etSwipes, etWatch, etAds, etAdWatch;
+    private ScrollView svLog;
+
+    private Cfg cfg = new Cfg();
+    private long startedAt = 0;
+    private final Handler UI = new Handler(Looper.getMainLooper());
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        Logs.installCrash(getApplicationContext());
+        setContentView(R.layout.activity_main);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        tvAccState = (TextView) findViewById(R.id.tvAccState);
+        btnAcc = (TextView) findViewById(R.id.btnAcc);
+        tvPkgHint = (TextView) findViewById(R.id.tvPkgHint);
+        tvStatus = (TextView) findViewById(R.id.tvStatus);
+        tvLog = (TextView) findViewById(R.id.tvLog);
+        btnStart = (TextView) findViewById(R.id.btnStart);
+        btnStop = (TextView) findViewById(R.id.btnStop);
+        svLog = (ScrollView) findViewById(R.id.svLog);
+
+        tiles = new TextView[]{
+                (TextView) findViewById(R.id.tileKuaishou),
+                (TextView) findViewById(R.id.tileDouyin),
+                (TextView) findViewById(R.id.tileVolcano),
+                (TextView) findViewById(R.id.tileMeituan),
+                (TextView) findViewById(R.id.tileHema)
+        };
+
+        rowTasks = findViewById(R.id.rowTasks);
+        rowChest = findViewById(R.id.rowChest);
+        rowAds = findViewById(R.id.rowAds);
+        rowFeed = findViewById(R.id.rowFeed);
+        rowLoop = findViewById(R.id.rowLoop);
+        boxTasks = (TextView) findViewById(R.id.boxTasks);
+        boxChest = (TextView) findViewById(R.id.boxChest);
+        boxAds = (TextView) findViewById(R.id.boxAds);
+        boxFeed = (TextView) findViewById(R.id.boxFeed);
+        boxLoop = (TextView) findViewById(R.id.boxLoop);
+
+        etSwipes = (EditText) findViewById(R.id.etSwipes);
+        etWatch = (EditText) findViewById(R.id.etWatch);
+        etAds = (EditText) findViewById(R.id.etAds);
+        etAdWatch = (EditText) findViewById(R.id.etAdWatch);
+
+        cfg = Cfg.load(this);
+        paintCfg();
+
+        btnAcc.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    Toast.makeText(MainActivity.this,
+                            "在列表里找到「刷金币助手」并打开开关", Toast.LENGTH_LONG).show();
+                } catch (Throwable t) {
+                    Toast.makeText(MainActivity.this, "打不开无障碍设置，请到 设置→辅助功能 手动开启", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+
+        tvOverlay = (TextView) findViewById(R.id.btnOverlay);
+        tvOverlay.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { askOverlay(); }
+        });
+
+        for (int i = 0; i < tiles.length; i++) {
+            final String key = Cfg.KEYS[i];
+            tiles[i].setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    cfg.appKey = key;
+                    normalizeFeatures();
+                    paintCfg();
+                }
+            });
+        }
+
+        rowTasks.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cfg.tasks = !cfg.tasks; paintCfg(); }
+        });
+        rowChest.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cfg.chest = !cfg.chest; paintCfg(); }
+        });
+        rowAds.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cfg.ads = !cfg.ads; paintCfg(); }
+        });
+        rowFeed.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cfg.feed = !cfg.feed; paintCfg(); }
+        });
+        rowLoop.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cfg.loop = !cfg.loop; paintCfg(); }
+        });
+
+        btnStart.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { doStart(); }
+        });
+        btnStop.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { doStop(); }
+        });
+
+        Logs.watch(this);
+        tvLog.setText(Logs.dump());
+        String crash = Logs.lastCrash(this);
+        if (crash != null) {
+            tvLog.append("\n===== 上次闪退记录（可以删掉这段）=====\n");
+            tvLog.append(crash.length() > 1200 ? crash.substring(0, 1200) : crash);
+            tvLog.append("\n===== 记录结束 =====\n");
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshAcc();
+        refreshTiles();
+        UI.post(tick);
+        if (Build.VERSION.SDK_INT >= 33) {
+            try { requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 9); }
+            catch (Throwable ignored) { }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        Logs.unwatch(this);
+        UI.removeCallbacks(tick);
+        super.onDestroy();
+    }
+
+    // ---------------- 界面刷新 ----------------
+
+    private void paintCfg() {
+        for (int i = 0; i < tiles.length; i++) {
+            boolean on = Cfg.KEYS[i].equals(cfg.appKey);
+            tiles[i].setBackgroundResource(on ? R.drawable.bg_tile_on : R.drawable.bg_tile);
+            tiles[i].setTextColor(getResources().getColor(on ? R.color.green : R.color.txt));
+        }
+        setRow(rowTasks, boxTasks, cfg.tasks);
+        setRow(rowChest, boxChest, cfg.chest);
+        setRow(rowAds, boxAds, cfg.ads);
+        setRow(rowFeed, boxFeed, cfg.feed);
+        setRow(rowLoop, boxLoop, cfg.loop);
+        Cfg.save(this, cfg);
+    }
+
+    private void setRow(View row, TextView box, boolean on) {
+        row.setBackgroundResource(on ? R.drawable.bg_check_on : R.drawable.bg_check);
+        box.setBackgroundResource(on ? R.drawable.bg_box_on : R.drawable.bg_box);
+        box.setText(on ? "✓" : "");
+    }
+
+    /** 某些 App 不支持某些功能，勾了就自动去掉 */
+    private void normalizeFeatures() {
+        int i = Cfg.idxOf(cfg.appKey);
+        boolean[] s = Cfg.SUPPORT[i];
+        if (!s[0]) cfg.tasks = false;
+        if (!s[1]) cfg.chest = false;
+        if (!s[2]) cfg.ads = false;
+        if (!s[3]) cfg.feed = false;
+        if (s[0]) cfg.tasks = true;
+        if (s[3]) cfg.feed = true;
+    }
+
+    private void refreshAcc() {
+        boolean ready = AutoService.ready();
+        boolean on = accEnabled();
+        if (ready) {
+            tvAccState.setText("已开启");
+            tvAccState.setTextColor(getResources().getColor(R.color.green));
+            btnAcc.setText("已开启（点这里可以改）");
+        } else if (on) {
+            tvAccState.setText("已开·未连接");
+            tvAccState.setTextColor(getResources().getColor(R.color.gold));
+            btnAcc.setText("重新开启一下无障碍（先关再打开）");
+        } else {
+            tvAccState.setText("未开启");
+            tvAccState.setTextColor(getResources().getColor(R.color.red));
+            btnAcc.setText("去开启无障碍服务");
+        }
+        if (tvOverlay != null) {
+            if (overlayOk()) {
+                tvOverlay.setText("悬浮窗已允许 ✓（退到桌面也能自己拉回来）");
+            } else {
+                tvOverlay.setText("允许悬浮窗 → 防止被退回桌面后拉不回 App（强烈建议开）");
+            }
+        }
+    }
+
+    /** 有没有「显示在其他应用上层」权限：有它，服务才能从后台把目标 App 拉起来 */
+    private boolean overlayOk() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                return Settings.canDrawOverlays(this);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void askOverlay() {
+        if (overlayOk()) {
+            Toast.makeText(this, "已经允许了，不用再开", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            Intent it = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:" + getPackageName()));
+            startActivity(it);
+            Toast.makeText(this,
+                    "打开「允许显示在其他应用上层」再回来，就不会再出现「退到桌面拉不回来」",
+                    Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "打不开这个设置，请到 设置→应用→刷金币助手→显示在其他应用上层 手动允许", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void refreshTiles() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Cfg.PKGS.length; i++) {
+            boolean inst = installed(Cfg.PKGS[i]);
+            String name = Cfg.NAMES[i];
+            String sup = featureText(Cfg.SUPPORT[i]);
+            tiles[i].setText(name + "\n" + (inst ? sup : "未安装"));
+            if (!inst) tiles[i].setTextColor(getResources().getColor(R.color.mut));
+        }
+        if (!installed(cfg.pkg())) sb.append("提示：").append(cfg.appName()).append(" 还没装，先装好再运行。");
+        else sb.append("已检测到 ").append(cfg.appName()).append("，可以开始。");
+        tvPkgHint.setText(sb.toString());
+    }
+
+    private String featureText(boolean[] s) {
+        StringBuilder sb = new StringBuilder();
+        if (s[0]) sb.append("任务 ");
+        if (s[1]) sb.append("宝箱 ");
+        if (s[2]) sb.append("广告 ");
+        if (s[3]) sb.append("视频");
+        return sb.toString().trim();
+    }
+
+    private boolean installed(String pkg) {
+        try {
+            getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean accEnabled() {
+        if (AutoService.ready()) return true;
+        try {
+            AccessibilityManager am = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if (am == null) return false;
+            List<AccessibilityServiceInfo> ls = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+            String want = getPackageName() + "/" + AutoService.class.getName();
+            for (AccessibilityServiceInfo i : ls) {
+                String id = i.getId();
+                if (id != null && id.contains(getPackageName()) && id.contains("AutoService")) return true;
+                if (want.equals(id)) return true;
+            }
+        } catch (Throwable ignored) { }
+        // 再查一次系统设置：开关曾经打开过（服务被杀、还没重连时，这里仍然是 true）
+        try {
+            String s = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (s != null) {
+                String shortId = getPackageName() + "/.AutoService";
+                if (s.contains(shortId) || s.contains(getPackageName() + "/" + AutoService.class.getName())) return true;
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
+    // ---------------- 运行控制 ----------------
+
+    private int num(EditText et, int def) {
+        try {
+            String s = et.getText().toString().trim();
+            if (s.length() == 0) return def;
+            return Integer.parseInt(s);
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
+    private void doStart() {
+        cfg = Cfg.load(this); // 保留勾选状态（paintCfg 已存）
+        cfg.swipes = num(etSwipes, 12);
+        cfg.watchSec = num(etWatch, 10);
+        cfg.adsMax = num(etAds, 20);
+        cfg.adWatchSec = num(etAdWatch, 45);
+        Cfg.save(this, cfg);
+
+        if (!accEnabled()) {
+            Toast.makeText(this, "先开启无障碍服务，否则点不了屏幕", Toast.LENGTH_LONG).show();
+            try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); } catch (Throwable ignored) { }
+            return;
+        }
+        if (!AutoService.ready()) {
+            Toast.makeText(this, "无障碍已开但服务还没连上，请先关掉再打开一次开关，然后回到本页", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!installed(cfg.pkg())) {
+            Toast.makeText(this, "手机里没装 " + cfg.appName(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        startedAt = System.currentTimeMillis();
+        AutoService.I.startRun();
+        tvStatus.setText("运行中…");
+    }
+
+    private void doStop() {
+        if (AutoService.ready()) AutoService.I.stopRun();
+        startedAt = 0;
+        tvStatus.setText("已停止");
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            boolean run = AutoService.ready() && AutoService.I.isRunning();
+            if (run && startedAt > 0) {
+                long s = (System.currentTimeMillis() - startedAt) / 1000;
+                tvStatus.setText("运行中 · 已跑 " + (s / 60) + " 分 " + (s % 60) + " 秒");
+            } else if (!run) {
+                tvStatus.setText("待机中");
+            }
+            refreshAcc();
+            UI.postDelayed(this, 2000);
+        }
+    };
+
+    // ---------------- 日志 ----------------
+
+    @Override
+    public void onLog(String line) {
+        synchronized (pend) { pend.append(line).append('\n'); }
+        if (!flushQueued) {
+            flushQueued = true;
+            UI.postDelayed(flushLog, 350);
+        }
+    }
+
+    private final StringBuilder pend = new StringBuilder();
+    private boolean flushQueued = false;
+
+    /** 日志批量刷新：每 350ms 刷一次，避免每来一行就动一次界面把主线程拖死（「点不动」的根因） */
+    private final Runnable flushLog = new Runnable() {
+        @Override public void run() {
+            flushQueued = false;
+            String add;
+            synchronized (pend) {
+                add = pend.toString();
+                pend.setLength(0);
+            }
+            if (add.length() == 0 || tvLog == null) return;
+            try {
+                if (tvLog.getText().length() > 20000) tvLog.setText(Logs.dump());
+                tvLog.append(add);
+                if (tvLog.getText().length() > 30000) {
+                    String all = tvLog.getText().toString();
+                    tvLog.setText(all.substring(all.length() - 20000));
+                }
+                svLog.scrollTo(0, tvLog.getHeight());
+            } catch (Throwable ignored) { }
+        }
+    };
+}

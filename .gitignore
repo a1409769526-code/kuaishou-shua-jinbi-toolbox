@@ -1,0 +1,34 @@
+# Runtime data, credentials and local dependencies
+/data/
+/logs/
+/chromeprofile/
+/.mitm/
+/.mitm-venv/
+/android-sdk/
+node_modules/
+__pycache__/
+.gradle/
+local.properties
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.keystore
+*.jks
+# Generated packages, builds and local backups
+dist/
+build/
+/.out/
+/_out/
+/_archive/
+/_bak-*/
+/_video_frames/
+/01-*/
+/02-*/
+/03-*/
+*.apk
+*.log
+/_sh*
+/apk-app/u*.xml
+/apk-app/*.png
